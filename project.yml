@@ -19,7 +19,7 @@ targets:
     info:
       path: Scrll/Info.plist
       properties:
-        CFBundleDisplayName: Tidyroll
+        CFBundleDisplayName: Panelo
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
@@ -28,13 +28,11 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-        NSPhotoLibraryUsageDescription: Tidyroll needs access to your photos so you can review, sort and clean up your library. Everything stays on your device.
-        NSPhotoLibraryAddUsageDescription: Tidyroll needs permission to save changes, such as favorites and albums, to your photo library.
-        PHPhotoLibraryPreventAutomaticLimitedAccessAlert: true
+        NSPhotoLibraryAddUsageDescription: Panelo saves your finished carousel slides to your photo library.
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.scrll.tidyroll
+        PRODUCT_BUNDLE_IDENTIFIER: org.scrll.panelo
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -49,7 +47,7 @@ targets:
       - target: Scrll
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.scrll.tidyroll.tests
+        PRODUCT_BUNDLE_IDENTIFIER: org.scrll.panelo.tests
         GENERATE_INFOPLIST_FILE: YES
   ScrllUITests:
     type: bundle.ui-testing
@@ -60,7 +58,7 @@ targets:
       - target: Scrll
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.scrll.tidyroll.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: org.scrll.panelo.uitests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   Scrll:
