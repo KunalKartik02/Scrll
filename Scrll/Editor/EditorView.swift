@@ -336,6 +336,10 @@ struct EditorCanvas: View {
                     } else if element.isPhotoPlaceholder {
                         model.selectedID = element.id
                         onPickPhoto(element.id)
+                    } else if isSelected {
+                        // Tapping the selection again lets go of it, so a photo that fills the
+                        // slide doesn't keep the canvas from scrolling.
+                        model.selectedID = nil
                     } else {
                         model.selectedID = element.id
                     }
@@ -353,6 +357,8 @@ struct EditorCanvas: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .position(x: element.center.x * unit, y: element.center.y * unit)
+                // The selected element gets touches first, even where another one overlaps it.
+                .zIndex(isSelected ? 1 : 0)
         }
     }
 
@@ -361,8 +367,13 @@ struct EditorCanvas: View {
     @ViewBuilder
     private func resizeHandles(unit: CGFloat) -> some View {
         if let element = model.selectedElement {
-            ForEach(ResizeCorner.allCases, id: \.self) { corner in
-                let half = CGSize(width: element.size.width * unit / 2, height: element.size.height * unit / 2)
+            // On a small element four finger-sized handles would cover it and it could no longer
+            // be dragged, so it gets one handle, pushed out past its corner.
+            let isSmall = min(element.size.width, element.size.height) * unit < 72
+            let corners: [ResizeCorner] = isSmall ? [.bottomTrailing] : ResizeCorner.allCases
+            let push: CGFloat = isSmall ? 16 : 0
+            ForEach(corners, id: \.self) { corner in
+                let half = CGSize(width: element.size.width * unit / 2 + push, height: element.size.height * unit / 2 + push)
                 let local = CGPoint(x: corner.signX * half.width, y: corner.signY * half.height)
                 let cosR = CGFloat(cos(element.rotation)), sinR = CGFloat(sin(element.rotation))
                 ResizeHandle()
@@ -380,6 +391,7 @@ struct EditorCanvas: View {
                         x: element.center.x * unit + local.x * cosR - local.y * sinR,
                         y: element.center.y * unit + local.x * sinR + local.y * cosR
                     )
+                    .zIndex(2) // above the lifted selected element
             }
         }
     }

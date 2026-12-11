@@ -132,7 +132,7 @@ struct ElementInspector: View {
 
         ColorPicker("Color", selection: Binding(
             get: { text.color.color },
-            set: { color in continuousText { $0.color = RGBAColor(color) } }
+            set: { color in continuousText("color") { $0.color = RGBAColor(color) } }
         ))
         .fixedSize()
 
@@ -149,7 +149,7 @@ struct ElementInspector: View {
         if let background = text.background {
             ColorPicker("Label Color", selection: Binding(
                 get: { background.color },
-                set: { color in continuousText { $0.background = RGBAColor(color) } }
+                set: { color in continuousText("background") { $0.background = RGBAColor(color) } }
             ))
             .fixedSize()
         }
@@ -164,8 +164,8 @@ struct ElementInspector: View {
         }
     }
 
-    private func continuousText(_ change: @escaping (inout TextContent) -> Void) {
-        model.continuousUpdateSelected { element in
+    private func continuousText(_ property: String, _ change: @escaping (inout TextContent) -> Void) {
+        model.continuousUpdateSelected(property) { element in
             if case var .text(text) = element.content {
                 change(&text)
                 element.content = .text(text)
@@ -198,7 +198,7 @@ struct ElementInspector: View {
         ColorPicker("Color", selection: Binding(
             get: { shape.color.color },
             set: { color in
-                model.continuousUpdateSelected { element in
+                model.continuousUpdateSelected("shapeColor") { element in
                     if case var .shape(current) = element.content {
                         current.color = RGBAColor(color)
                         element.content = .shape(current)
@@ -235,7 +235,7 @@ struct LabeledSlider: View {
                 value: Binding(
                     get: { value },
                     set: { newValue in
-                        model.continuousUpdateSelected { element in apply(&element, newValue) }
+                        model.continuousUpdateSelected(title) { element in apply(&element, newValue) }
                     }
                 ),
                 in: range,

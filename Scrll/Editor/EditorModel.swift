@@ -6,7 +6,10 @@ import SwiftUI
 @MainActor
 final class EditorModel: ObservableObject {
     @Published private(set) var project: Project
-    @Published var selectedID: UUID?
+    @Published var selectedID: UUID? {
+        // A gesture that never ended (cancelled by the system) must not leak into the next one.
+        didSet { if selectedID != oldValue { resetGestureState() } }
+    }
     @Published private(set) var guideX: Double?
     @Published private(set) var guideY: Double?
     /// Slide currently in view; new items are placed here.
@@ -19,11 +22,14 @@ final class EditorModel: ObservableObject {
     private let images: ImageStore
     private var saveTask: Task<Void, Never>?
 
-    // Gesture bookkeeping
-    private var dragStartCenter: CGPoint?
-    private var transformStart: (size: CGSize, rotation: Double, fontSize: Double?)?
-    private var resizeStart: (center: CGPoint, size: CGSize, fontSize: Double?)?
+    // Gesture bookkeeping, keyed by element so a cancelled gesture can't affect another element.
+    private var dragStart: (id: UUID, center: CGPoint)?
+    private var transformStart: (id: UUID, size: CGSize, rotation: Double, fontSize: Double?)?
+    private var resizeStart: (id: UUID, center: CGPoint, size: CGSize, fontSize: Double?)?
     private var isEditingContinuously = false
+    /// What the open continuous change is about (e.g. a colour picker on one element). A change
+    /// about something else starts a new undo step.
+    private var continuousKey: String?
 
     init(project: Project, store: ProjectStore, images: ImageStore = .shared) {
         self.project = project
@@ -56,6 +62,7 @@ final class EditorModel: ObservableObject {
     func mutate(_ change: (inout Project) -> Void) {
         // A discrete change closes any open continuous change (e.g. after using a colour picker).
         isEditingContinuously = false
+        continuousKey = nil
         let before = project
         var after = project
         change(&after)
@@ -67,26 +74,32 @@ final class EditorModel: ObservableObject {
     }
 
     /// Starts a change made of many small steps (a slider drag); recorded as one undo step.
-    func beginContinuousChange() {
-        guard !isEditingContinuously else { return }
+    func beginContinuousChange(key: String = "") {
+        if isEditingContinuously && continuousKey == key { return }
         isEditingContinuously = true
+        continuousKey = key
         history.record(project)
     }
 
-    func continuousChange(_ change: (inout Project) -> Void) {
-        if !isEditingContinuously { beginContinuousChange() }
+    /// Part of a change made of many small steps. Steps with the same key share one undo step.
+    /// Saving is scheduled every time, so a change with no clear end (a colour picker) is kept.
+    func continuousChange(key: String = "", _ change: (inout Project) -> Void) {
+        beginContinuousChange(key: key)
         change(&project)
         project.updatedAt = Date()
+        scheduleSave()
     }
 
     func endContinuousChange() {
         guard isEditingContinuously else { return }
         isEditingContinuously = false
+        continuousKey = nil
         scheduleSave()
     }
 
     func undo() {
         isEditingContinuously = false
+        continuousKey = nil
         guard let previous = history.undo(current: project) else { return }
         project = previous
         dropStaleSelection()
@@ -95,15 +108,19 @@ final class EditorModel: ObservableObject {
 
     func redo() {
         isEditingContinuously = false
+        continuousKey = nil
         guard let next = history.redo(current: project) else { return }
         project = next
         dropStaleSelection()
         scheduleSave()
     }
 
+    /// Clears the selection when the element is gone or no longer on any slide.
     private func dropStaleSelection() {
-        if let selectedID, project.index(of: selectedID) == nil {
-            self.selectedID = nil
+        if let selectedID, let index = project.index(of: selectedID) {
+            if !project.isOnCanvas(project.elements[index]) { self.selectedID = nil }
+        } else if selectedID != nil {
+            selectedID = nil
         }
     }
 
@@ -124,7 +141,11 @@ final class EditorModel: ObservableObject {
 
     func finishEditing() {
         saveNow()
-        store.removeUnusedImages(in: project)
+        // Photos still being imported are on disk but not in the project yet; cleaning up now
+        // would delete them. Unused files are removed next time instead.
+        if !isImporting {
+            store.removeUnusedImages(in: project)
+        }
         if let thumbnail = SlideRenderer.thumbnail(project, imageProvider: imageProvider) {
             store.saveThumbnail(thumbnail, for: project.id)
         }
@@ -140,9 +161,11 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    func continuousUpdateSelected(_ change: (inout CanvasElement) -> Void) {
+    /// `property` names what is being changed, so e.g. a colour change and the next slider
+    /// drag become separate undo steps.
+    func continuousUpdateSelected(_ property: String = "", _ change: (inout CanvasElement) -> Void) {
         guard let selectedID else { return }
-        continuousChange { project in
+        continuousChange(key: "\(property):\(selectedID)") { project in
             guard let index = project.index(of: selectedID) else { return }
             change(&project.elements[index])
         }
@@ -316,6 +339,7 @@ final class EditorModel: ObservableObject {
         let clamped = Project.clampSlides(count)
         mutate { $0.slideCount = clamped }
         visibleSlide = min(visibleSlide, clamped - 1)
+        dropStaleSelection()
     }
 
     /// Changes the slide shape, scaling vertical positions so the layout keeps its look.
@@ -339,61 +363,85 @@ final class EditorModel: ObservableObject {
 
     // MARK: - Gestures
 
+    private func resetGestureState() {
+        let wasActive = dragStart != nil || transformStart != nil || resizeStart != nil
+        dragStart = nil
+        transformStart = nil
+        resizeStart = nil
+        guideX = nil
+        guideY = nil
+        if wasActive { endContinuousChange() }
+    }
+
+    /// Closes the undo step once no finger gesture is still running (a drag can turn into a pinch).
+    private func endGestureIfIdle() {
+        if dragStart == nil && transformStart == nil && resizeStart == nil {
+            guideX = nil
+            guideY = nil
+            endContinuousChange()
+        }
+    }
+
+    private func gestureKey(_ id: UUID) -> String { "gesture:\(id)" }
+
     func dragChanged(id: UUID, translation: CGSize, unit: CGFloat) {
         guard let index = project.index(of: id) else { return }
-        if dragStartCenter == nil {
-            dragStartCenter = project.elements[index].center
-            beginContinuousChange()
+        if dragStart?.id != id {
+            dragStart = (id, project.elements[index].center)
         }
-        guard let start = dragStartCenter else { return }
+        guard let start = dragStart?.center else { return }
         let element = project.elements[index]
         var center = CGPoint(x: start.x + translation.width / unit, y: start.y + translation.height / unit)
 
+        // Snap the edges of what is actually drawn, which for a tilted element is its bounding box.
+        let bounds = element.rotatedBoundingSize
         let threshold = 10 / Double(unit) // about 10 points on screen
         let snapX = Snapping.snap(
-            center: Double(center.x), length: Double(element.size.width),
+            center: Double(center.x), length: Double(bounds.width),
             targets: Snapping.horizontalTargets(slideCount: project.slideCount), threshold: threshold
         )
         let snapY = Snapping.snap(
-            center: Double(center.y), length: Double(element.size.height),
+            center: Double(center.y), length: Double(bounds.height),
             targets: Snapping.verticalTargets(heightRatio: project.heightRatio), threshold: threshold
         )
         center.x += CGFloat(snapX.offset)
         center.y += CGFloat(snapY.offset)
+        // Keep the middle of the element on the canvas so it can't be lost off the edge.
+        center.x = min(max(center.x, 0), project.canvasSize.width)
+        center.y = min(max(center.y, 0), project.canvasSize.height)
         guideX = snapX.guide
         guideY = snapY.guide
 
-        continuousChange { $0.elements[index].center = center }
+        continuousChange(key: gestureKey(id)) { $0.elements[index].center = center }
     }
 
     func dragEnded() {
-        dragStartCenter = nil
-        guideX = nil
-        guideY = nil
-        endContinuousChange()
+        dragStart = nil
+        endGestureIfIdle()
     }
 
     func transformChanged(scale: CGFloat, rotation: Double) {
         guard let selectedID, let index = project.index(of: selectedID) else { return }
-        if transformStart == nil {
+        if transformStart?.id != selectedID {
             let element = project.elements[index]
             var fontSize: Double?
             if case let .text(text) = element.content { fontSize = text.fontSize }
-            transformStart = (element.size, element.rotation, fontSize)
-            beginContinuousChange()
+            transformStart = (selectedID, element.size, element.rotation, fontSize)
         }
         guard let start = transformStart else { return }
-        let factor = max(Double(scale), 0.05)
-        let newSize = CGSize(
-            width: max(start.size.width * CGFloat(factor), 0.03),
-            height: max(start.size.height * CGFloat(factor), 0.03)
-        )
+        // Same limits as corner resizing; text keeps its font in step with its box.
+        let shortest = Double(min(start.size.width, start.size.height))
+        let longest = Double(max(start.size.width, start.size.height))
+        let minFactor = Double(ResizeMath.minimumSide) / max(shortest, 0.0001)
+        let maxFactor = max(Double(project.canvasSize.width), project.heightRatio) * 2 / max(longest, 0.0001)
+        let factor = min(max(Double(scale), minFactor), max(maxFactor, minFactor))
+        let newSize = CGSize(width: start.size.width * CGFloat(factor), height: start.size.height * CGFloat(factor))
         let newRotation = Snapping.snapAngle(start.rotation + rotation)
-        continuousChange { project in
+        continuousChange(key: gestureKey(selectedID)) { project in
             project.elements[index].size = newSize
             project.elements[index].rotation = newRotation
             if let fontSize = start.fontSize, case var .text(text) = project.elements[index].content {
-                text.fontSize = max(fontSize * factor, 0.01)
+                text.fontSize = fontSize * factor
                 project.elements[index].content = .text(text)
             }
         }
@@ -401,19 +449,18 @@ final class EditorModel: ObservableObject {
 
     func transformEnded() {
         transformStart = nil
-        endContinuousChange()
+        endGestureIfIdle()
     }
 
     /// One-finger resize from a corner handle. The opposite corner stays put. Photos and shapes
     /// resize freely; text scales evenly so its font grows with the box.
     func resizeChanged(id: UUID, corner: ResizeCorner, translation: CGSize, unit: CGFloat) {
         guard let index = project.index(of: id) else { return }
-        if resizeStart == nil {
+        if resizeStart?.id != id {
             let element = project.elements[index]
             var fontSize: Double?
             if case let .text(text) = element.content { fontSize = text.fontSize }
-            resizeStart = (element.center, element.size, fontSize)
-            beginContinuousChange()
+            resizeStart = (id, element.center, element.size, fontSize)
         }
         guard let start = resizeStart else { return }
         let rotation = project.elements[index].rotation
@@ -422,7 +469,7 @@ final class EditorModel: ObservableObject {
             translation: CGSize(width: translation.width / unit, height: translation.height / unit),
             keepAspect: start.fontSize != nil
         )
-        continuousChange { project in
+        continuousChange(key: gestureKey(id)) { project in
             project.elements[index].center = result.center
             project.elements[index].size = result.size
             if let fontSize = start.fontSize, case var .text(text) = project.elements[index].content {
@@ -434,6 +481,6 @@ final class EditorModel: ObservableObject {
 
     func resizeEnded() {
         resizeStart = nil
-        endContinuousChange()
+        endGestureIfIdle()
     }
 }
