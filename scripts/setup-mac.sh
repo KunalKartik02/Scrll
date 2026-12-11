@@ -30,10 +30,10 @@ if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
   sudo xcodebuild -license accept
   sudo xcodebuild -runFirstLaunch
 fi
-xcodebuild -version | head -1
+xcodebuild -version | sed -n 1p
 
 step "2/6 Checking the iOS simulator runtime"
-if ! xcrun simctl list runtimes | grep -q "iOS"; then
+if ! xcrun simctl list runtimes | grep "iOS" >/dev/null; then
   echo "Downloading the iOS simulator (several GB, one time)…"
   xcodebuild -downloadPlatform iOS
 fi
@@ -60,19 +60,29 @@ step "4/6 Generating Scrll.xcodeproj"
 mkdir -p "$ROOT/build"
 
 step "5/6 Picking an iPhone simulator"
-UDID="$(xcrun simctl list devices available -j | /usr/bin/python3 -c '
-import json, sys
+# Prefer a regular "iPhone NN Pro"; set SIM_NAME="iPhone 17" (etc.) to pick another.
+UDID="$(xcrun simctl list devices available -j | SIM_NAME="${SIM_NAME:-}" /usr/bin/python3 -c '
+import json, os, re, sys
 devices = json.load(sys.stdin)["devices"]
-for runtime in sorted((k for k in devices if "iOS" in k), reverse=True):
-    phones = [d for d in devices[runtime] if d["name"].startswith("iPhone")]
-    if phones:
-        print(phones[-1]["udid"]); break
+phones = [d for k, v in devices.items() if "iOS" in k for d in v if d["name"].startswith("iPhone")]
+want = os.environ.get("SIM_NAME")
+def rank(d):
+    n = d["name"]
+    if want: return 0 if n == want else 1
+    if re.fullmatch(r"iPhone \d+ Pro", n): return 0
+    if re.fullmatch(r"iPhone \d+", n): return 1
+    if "Duo" in n: return 3
+    return 2
+if phones:
+    newest = lambda d: -int((re.findall(r"\d+", d["name"]) or ["0"])[0])
+    print(sorted(phones, key=lambda d: (rank(d), newest(d)))[0]["udid"])
 ')"
 [[ -n "$UDID" ]] || fail "No iPhone simulator found. Open Xcode → Settings → Components and install an iOS simulator."
-NAME="$(xcrun simctl list devices | grep "$UDID" | sed -E 's/^ *([^(]+) \(.*/\1/' | head -1)"
+NAME="$(xcrun simctl list devices | grep "$UDID" | sed -E 's/^ *([^(]+) \(.*/\1/' | sed -n 1p)"
 echo "Using: $NAME ($UDID)"
 xcrun simctl boot "$UDID" 2>/dev/null || true
-open -a Simulator
+# Older Xcodes ship Simulator.app; Xcode 27 shows simulators inside Xcode. Either is fine.
+open -a "$DEVELOPER_DIR/Applications/Simulator.app" 2>/dev/null || open -b com.apple.iphonesimulator 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null
 xcrun simctl privacy "$UDID" grant photos-add "$BUNDLE_ID" 2>/dev/null || true
 
