@@ -14,6 +14,9 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
     case seamlessTight
     case bridge
     case brick
+    case overlap
+    case scattered
+    case layered
     case filmstrip
 
     var id: String { rawValue }
@@ -30,12 +33,30 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
         case .seamlessTight: return "Seamless Tight"
         case .bridge: return "Bridge"
         case .brick: return "Brick"
+        case .overlap: return "Overlap"
+        case .scattered: return "Scattered"
+        case .layered: return "Layered"
         case .filmstrip: return "Filmstrip"
         }
     }
 
-    /// Photo frames (in canvas units) for a strip of `slideCount` slides.
+    /// Photo frames (in canvas units) for a strip of `slideCount` slides, without tilt or styling.
     func frames(slideCount: Int, heightRatio h: Double) -> [CGRect] {
+        slots(slideCount: slideCount, heightRatio: h).map(\.rect)
+    }
+
+    /// Photo slots for a strip of `slideCount` slides, back to front. Overlapping layouts tilt
+    /// some photos and give them shadows and borders so they read as stacked prints.
+    func slots(slideCount: Int, heightRatio h: Double) -> [LayoutSlot] {
+        switch self {
+        case .overlap: return Self.overlapSlots(count: max(slideCount, 1), h: h)
+        case .scattered: return Self.scatteredSlots(count: max(slideCount, 1), h: h)
+        case .layered: return Self.layeredSlots(count: max(slideCount, 1), h: h)
+        default: return flatFrames(slideCount: slideCount, heightRatio: h).map { LayoutSlot(rect: $0) }
+        }
+    }
+
+    private func flatFrames(slideCount: Int, heightRatio h: Double) -> [CGRect] {
         let count = max(slideCount, 1)
         var result: [CGRect] = []
         let gap = 0.02
@@ -109,6 +130,8 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
             let rowHeight = (h - 3 * gap) / 2
             result = Self.halfOffsetRow(count: count, y: gap, height: rowHeight, gap: gap)
             eachSlide { x in [CGRect(x: x + gap, y: 2 * gap + rowHeight, width: 1 - 2 * gap, height: rowHeight)] }
+        case .overlap, .scattered, .layered:
+            break // Built by `slots`.
         case .filmstrip:
             // Three squares per slide, shifted by half a square so they cross the seams.
             let side = min(0.28, h * 0.6)
@@ -124,9 +147,17 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
         return result
     }
 
-    /// Photo frames for a run of slides, positioned on the whole strip.
+    /// Photo slots for a run of slides, positioned on the whole strip.
+    func slots(in slides: Range<Int>, heightRatio h: Double) -> [LayoutSlot] {
+        slots(slideCount: slides.count, heightRatio: h).map { slot in
+            var moved = slot
+            moved.rect = slot.rect.offsetBy(dx: Double(slides.lowerBound), dy: 0)
+            return moved
+        }
+    }
+
     func frames(in slides: Range<Int>, heightRatio h: Double) -> [CGRect] {
-        frames(slideCount: slides.count, heightRatio: h).map { $0.offsetBy(dx: Double(slides.lowerBound), dy: 0) }
+        slots(in: slides, heightRatio: h).map(\.rect)
     }
 
     /// Returns the elements after applying this layout to `slides` (all slides when nil).
@@ -151,12 +182,16 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
         var filled = affected.filter { !$0.isPhotoPlaceholder }[...]
         let untouched = project.elements.filter { !isAffectedPhoto($0) }
 
-        let photos = frames(in: range, heightRatio: project.heightRatio).map { rect -> CanvasElement in
+        let photos = slots(in: range, heightRatio: project.heightRatio).map { slot -> CanvasElement in
             var content = PhotoContent()
             if let source = filled.popFirst(), case let .photo(photo) = source.content {
                 content = photo
             }
-            return CanvasElement(content: .photo(content), center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)
+            // The layout decides the look; the photo keeps its own corner rounding.
+            content.shadow = slot.shadow
+            content.border = slot.border
+            return CanvasElement(content: .photo(content), center: CGPoint(x: slot.rect.midX, y: slot.rect.midY),
+                                 size: slot.rect.size, rotation: slot.rotation)
         }
         // New frames go behind everything else; photos that did not fit keep their place.
         return photos + Array(filled) + untouched
@@ -180,6 +215,67 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
             let maxX = right == Double(count) ? right - gap : right - gap / 2
             return CGRect(x: minX, y: y, width: maxX - minX, height: height)
         }
+    }
+
+    /// A chain of photos, each overlapping the next, alternating up and down. Shadows give depth.
+    private static func overlapSlots(count: Int, h: Double) -> [LayoutSlot] {
+        let total = 2 * count
+        let width = 0.62
+        let height = h * 0.6
+        let margin = 0.04
+        let first = margin + width / 2
+        let last = Double(count) - margin - width / 2
+        let step = total > 1 ? (last - first) / Double(total - 1) : 0
+        return (0..<total).map { index in
+            let x = first + Double(index) * step
+            let y = index.isMultiple(of: 2) ? h * 0.38 : h * 0.62
+            return LayoutSlot(
+                rect: CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height),
+                shadow: 0.8
+            )
+        }
+    }
+
+    /// Bordered prints tossed across the strip: one per slide plus one tilted over every seam,
+    /// all slightly rotated and overlapping.
+    private static func scatteredSlots(count: Int, h: Double) -> [LayoutSlot] {
+        let border = 0.03
+        let shadow = 0.9
+        let degrees = Double.pi / 180
+        var result: [LayoutSlot] = []
+        for slide in 0..<count {
+            let x = Double(slide) + 0.42
+            let width = 0.62, height = h * 0.46
+            result.append(LayoutSlot(
+                rect: CGRect(x: x - width / 2, y: h * 0.35 - height / 2, width: width, height: height),
+                rotation: (slide.isMultiple(of: 2) ? -5 : 4) * degrees, shadow: shadow, border: border
+            ))
+        }
+        let seams = count > 1 ? Array(1..<count).map(Double.init) : [0.62]
+        for (index, seam) in seams.enumerated() {
+            let width = 0.58, height = h * 0.42
+            result.append(LayoutSlot(
+                rect: CGRect(x: seam - width / 2, y: h * 0.66 - height / 2, width: width, height: height),
+                rotation: (index.isMultiple(of: 2) ? 6 : -3) * degrees, shadow: shadow, border: border
+            ))
+        }
+        return result
+    }
+
+    /// A full-bleed photo on every slide with a bordered photo floating over each seam.
+    private static func layeredSlots(count: Int, h: Double) -> [LayoutSlot] {
+        var result = (0..<count).map { slide in
+            LayoutSlot(rect: CGRect(x: Double(slide), y: 0, width: 1, height: h))
+        }
+        let seams = count > 1 ? Array(1..<count).map(Double.init) : [0.5]
+        for seam in seams {
+            let width = 0.56, height = h * 0.5
+            result.append(LayoutSlot(
+                rect: CGRect(x: seam - width / 2, y: (h - height) / 2, width: width, height: height),
+                shadow: 1, border: 0.025
+            ))
+        }
+        return result
     }
 
     /// Seamless with the gaps filled: large photos straddle each seam, alternating top and bottom,
@@ -225,6 +321,15 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
         }
         return result
     }
+}
+
+/// Where a layout puts one photo, and how it looks there.
+struct LayoutSlot: Equatable {
+    var rect: CGRect
+    /// Tilt in radians.
+    var rotation: Double = 0
+    var shadow: Double = 0
+    var border: Double = 0
 }
 
 /// Background presets shown in the editor.

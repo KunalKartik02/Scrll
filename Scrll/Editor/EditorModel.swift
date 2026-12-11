@@ -272,14 +272,9 @@ final class EditorModel: ObservableObject {
                 }
             }
             // Then empty frames, left to right.
-            let emptyIndices = project.elements.indices
-                .filter { project.elements[$0].isPhotoPlaceholder }
-                .sorted { project.elements[$0].center.x < project.elements[$1].center.x }
-            for index in emptyIndices {
-                guard let next = queue.popFirst() else { break }
-                project.elements[index].content = .photo(PhotoContent(imageID: next.imageID))
-                lastID = project.elements[index].id
-            }
+            var ids = queue.map(\.imageID)[...]
+            if let filledID = project.fillEmptyPhotoFrames(with: &ids) { lastID = filledID }
+            queue = queue.suffix(ids.count)
             // Anything left becomes a new photo, one per slide starting at the visible slide.
             var slide = min(visibleSlide, project.slideCount - 1)
             while let next = queue.popFirst() {

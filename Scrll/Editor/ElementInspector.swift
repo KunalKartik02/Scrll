@@ -74,6 +74,18 @@ struct ElementInspector: View {
                 element.content = .photo(current)
             }
         }
+        LabeledSlider(title: "Border", value: photo.border, range: 0...0.08, model: model) { element, value in
+            if case var .photo(current) = element.content {
+                current.border = value
+                element.content = .photo(current)
+            }
+        }
+        LabeledSlider(title: "Shadow", value: photo.shadow, range: 0...1, model: model) { element, value in
+            if case var .photo(current) = element.content {
+                current.shadow = value
+                element.content = .photo(current)
+            }
+        }
     }
 
     // MARK: Text

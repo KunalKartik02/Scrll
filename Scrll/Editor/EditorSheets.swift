@@ -175,8 +175,27 @@ struct LayoutPreview: View {
                        width: rect.width * scale, height: rect.height * scale)
             }
             context.fill(Path(map(CGRect(origin: .zero, size: total))), with: .color(Color(.systemGray5)))
-            for frame in layout.frames(slideCount: slideCount, heightRatio: heightRatio) {
-                context.fill(Path(roundedRect: map(frame), cornerRadius: 2), with: .color(.accentColor.opacity(0.7)))
+            for slot in layout.slots(slideCount: slideCount, heightRatio: heightRatio) {
+                let rect = map(slot.rect)
+                let turn = CGAffineTransform(translationX: rect.midX, y: rect.midY)
+                    .rotated(by: slot.rotation)
+                    .translatedBy(x: -rect.midX, y: -rect.midY)
+                let shape = Path(roundedRect: rect, cornerRadius: 2).applying(turn)
+                if slot.shadow > 0 {
+                    context.fill(shape.offsetBy(dx: 0, dy: 1.5), with: .color(.black.opacity(0.25)))
+                }
+                if slot.border > 0 {
+                    // Bordered prints: white card with the photo inset.
+                    context.fill(shape, with: .color(.white))
+                    let inset = rect.insetBy(dx: 2, dy: 2)
+                    context.fill(Path(roundedRect: inset, cornerRadius: 1).applying(turn),
+                                 with: .color(.accentColor.opacity(0.85)))
+                } else {
+                    context.fill(shape, with: .color(.accentColor.opacity(slot.shadow > 0 ? 0.85 : 0.7)))
+                    if slot.shadow > 0 {
+                        context.stroke(shape, with: .color(.white.opacity(0.8)), lineWidth: 0.75)
+                    }
+                }
             }
             for seam in 1..<max(slideCount, 1) {
                 var path = Path()

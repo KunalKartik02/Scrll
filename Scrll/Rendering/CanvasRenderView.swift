@@ -118,16 +118,50 @@ struct ElementRenderView: View {
 
     @ViewBuilder
     private func photoView(_ photo: PhotoContent) -> some View {
-        let radius = min(element.size.width, element.size.height) * photo.cornerFraction * unit
+        let hasImage = photo.imageID.flatMap(imageProvider) != nil
+        if hasImage || showsPlaceholders {
+            styledPhoto(photo)
+        } else {
+            // Empty frames are left out of exports entirely, border and shadow included.
+            Color.clear
+        }
+    }
+
+    private func styledPhoto(_ photo: PhotoContent) -> some View {
+        let width = element.size.width * unit
+        let height = element.size.height * unit
+        let shorter = min(width, height)
+        let inset = shorter * photo.border
+        let outerRadius = shorter * photo.cornerFraction
+        let innerRadius = max(outerRadius - inset, 0)
+        return photoFill(photo, radius: innerRadius)
+            .frame(width: max(width - 2 * inset, 1), height: max(height - 2 * inset, 1))
+            .frame(width: width, height: height)
+            .background {
+                if photo.border > 0 {
+                    RoundedRectangle(cornerRadius: outerRadius, style: .continuous).fill(Color.white)
+                }
+            }
+            .compositingGroup()
+            .shadow(
+                color: .black.opacity(photo.shadow > 0 ? 0.18 + 0.22 * photo.shadow : 0),
+                radius: shorter * 0.06 * photo.shadow,
+                x: 0,
+                y: shorter * 0.03 * photo.shadow
+            )
+    }
+
+    @ViewBuilder
+    private func photoFill(_ photo: PhotoContent, radius: CGFloat) -> some View {
         if let imageID = photo.imageID, let image = imageProvider(imageID) {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFill()
-                .frame(width: element.size.width * unit, height: element.size.height * unit)
+                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         } else if showsPlaceholders {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(Color.gray.opacity(0.18))
+                .fill(Color(white: 0.9))
                 .overlay {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(Color.gray.opacity(0.5), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
