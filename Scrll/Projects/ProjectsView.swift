@@ -8,13 +8,14 @@ struct ProjectsView: View {
     @State private var renaming: Project?
     @State private var renameText = ""
     @State private var deleting: Project?
+    @State private var deletingUnreadable: UnreadableProject?
 
     private let columns = [GridItem(.adaptive(minimum: 160), spacing: 16)]
 
     var body: some View {
         NavigationStack {
             Group {
-                if store.projects.isEmpty {
+                if store.projects.isEmpty && store.unreadable.isEmpty {
                     emptyState
                 } else {
                     ScrollView {
@@ -39,6 +40,15 @@ struct ProjectsView: View {
                                         deleting = project
                                     } label: { Label("Delete", systemImage: "trash") }
                                 }
+                            }
+                            ForEach(store.unreadable) { item in
+                                UnreadableProjectCard(item: item)
+                                    .accessibilityIdentifier("unreadableProject")
+                                    .contextMenu {
+                                        Button(role: .destructive) {
+                                            deletingUnreadable = item
+                                        } label: { Label("Delete", systemImage: "trash") }
+                                    }
                             }
                         }
                         .padding(16)
@@ -97,6 +107,30 @@ struct ProjectsView: View {
             } message: {
                 Text("This can't be undone. Photos in your library aren't affected.")
             }
+            .confirmationDialog(
+                "Delete this unreadable project?",
+                isPresented: Binding(
+                    get: { deletingUnreadable != nil },
+                    set: { if !$0 { deletingUnreadable = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Delete", role: .destructive) {
+                    if let item = deletingUnreadable { store.deleteFolder(item.folder) }
+                    deletingUnreadable = nil
+                }
+                Button("Cancel", role: .cancel) { deletingUnreadable = nil }
+            } message: {
+                Text("Its file and photos will be removed. This can't be undone.")
+            }
+            .alert("Something Went Wrong", isPresented: Binding(
+                get: { store.errorMessage != nil && openProject == nil },
+                set: { if !$0 { store.errorMessage = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(store.errorMessage ?? "")
+            }
         }
     }
 
@@ -140,6 +174,32 @@ struct ProjectCard: View {
             Text("\(project.slideCount) \(project.slideCount == 1 ? "slide" : "slides") · \(project.format.title)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A project that couldn't be opened. It stays in the list so the user knows it exists.
+struct UnreadableProjectCard: View {
+    let item: UnreadableProject
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Color(.secondarySystemBackground)
+                .aspectRatio(1.3, contentMode: .fit)
+                .overlay {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.largeTitle)
+                        .foregroundStyle(.orange)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            Text("Can't Open Project")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            Text(item.reason)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
         }
         .accessibilityElement(children: .combine)
     }

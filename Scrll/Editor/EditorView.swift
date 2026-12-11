@@ -76,7 +76,11 @@ struct EditorView: View {
                 TextEditSheet(model: model)
             }
             .sheet(isPresented: $showingExport) {
-                ExportSheet(project: model.project, imageProvider: model.imageProvider)
+                ExportSheet(
+                    project: model.project,
+                    previewImageProvider: model.imageProvider,
+                    makeExportImageLoader: model.makeExportImageLoader
+                )
             }
             .alert("Rename", isPresented: $isRenaming) {
                 TextField("Name", text: $renameText)
@@ -93,7 +97,20 @@ struct EditorView: View {
             }
             .overlay {
                 if model.isImporting {
-                    ProgressView("Adding photos…")
+                    let progress = model.importProgress
+                    VStack(spacing: 10) {
+                        if progress.total > 1 {
+                            ProgressView(value: Double(progress.done), total: Double(progress.total)) {
+                                Text("Adding photos…")
+                            } currentValueLabel: {
+                                Text("\(progress.done) of \(progress.total)")
+                            }
+                        } else {
+                            ProgressView("Adding photos…")
+                        }
+                    }
+                        .frame(width: 220)
+                        .accessibilityIdentifier("importProgress")
                         .padding(20)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }

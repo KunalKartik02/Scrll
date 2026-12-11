@@ -16,11 +16,14 @@ final class EditorModel: ObservableObject {
     @Published var visibleSlide = 0
     @Published var errorMessage: String?
     @Published private(set) var isImporting = false
+    /// Photos finished and total in the running import, for the progress overlay.
+    @Published private(set) var importProgress = (done: 0, total: 0)
 
     private var history = History<Project>(limit: 60)
     private let store: ProjectStore
     private let images: ImageStore
     private var saveTask: Task<Void, Never>?
+    private var lastSaveFailed = false
 
     // Gesture bookkeeping, keyed by element so a cancelled gesture can't affect another element.
     private var dragStart: (id: UUID, center: CGPoint)?
@@ -55,6 +58,11 @@ final class EditorModel: ObservableObject {
         let folder = store.folder(for: project.id)
         let images = images
         return { imageID in images.image(at: folder.appendingPathComponent(imageID)) }
+    }
+
+    /// Full-resolution photos for one export. Make a new one per export so its cache is freed after.
+    func makeExportImageLoader() -> ExportImageLoader {
+        images.fullResolutionLoader(folder: store.folder(for: project.id))
     }
 
     // MARK: - Changes, undo and saving
@@ -136,7 +144,16 @@ final class EditorModel: ObservableObject {
     /// Saves immediately and refreshes the thumbnail (called when leaving the editor).
     func saveNow() {
         saveTask?.cancel()
-        store.save(project)
+        do {
+            try store.save(project)
+            lastSaveFailed = false
+        } catch {
+            // Autosave retries on the next change; tell the user once rather than on every attempt.
+            if !lastSaveFailed {
+                errorMessage = "Your changes couldn't be saved. \(error.localizedDescription)"
+            }
+            lastSaveFailed = true
+        }
     }
 
     func finishEditing() {
@@ -270,16 +287,29 @@ final class EditorModel: ObservableObject {
     func importPhotos(_ items: [PhotosPickerItem], into targetID: UUID? = nil) async {
         guard !items.isEmpty else { return }
         isImporting = true
-        defer { isImporting = false }
+        importProgress = (0, items.count)
+        defer {
+            isImporting = false
+            importProgress = (0, 0)
+        }
 
+        let images = images
+        let folder = projectFolder
         var imported: [ImageStore.Imported] = []
+        var failures: [String] = []
         for item in items {
             do {
-                guard let data = try await item.loadTransferable(type: Data.self) else { continue }
-                imported.append(try images.importImage(data: data, into: projectFolder))
+                if let data = try await item.loadTransferable(type: Data.self) {
+                    // Decoding, downsampling and encoding run off the main actor.
+                    imported.append(try await Self.importInBackground(data, store: images, folder: folder))
+                }
             } catch {
-                errorMessage = error.localizedDescription
+                failures.append(error.localizedDescription)
             }
+            importProgress.done += 1
+        }
+        if let first = failures.first {
+            errorMessage = failures.count == 1 ? first : "\(failures.count) photos couldn't be added. \(first)"
         }
         guard !imported.isEmpty else { return }
 
@@ -318,6 +348,17 @@ final class EditorModel: ObservableObject {
             }
         }
         selectedID = lastID
+    }
+
+    nonisolated static func importInBackground(
+        _ data: Data, store: ImageStore, folder: URL
+    ) async throws -> ImageStore.Imported {
+        try await runOffMain { try store.importImage(data: data, into: folder) }
+    }
+
+    /// Runs slow synchronous work on a background thread and waits for it without blocking the main actor.
+    nonisolated static func runOffMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: .userInitiated, operation: work).value
     }
 
     // MARK: - Canvas-wide changes

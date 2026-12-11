@@ -47,7 +47,7 @@ final class ProjectStoreTests: XCTestCase {
         try Data([1]).write(to: folder.appendingPathComponent("img-unused.jpg"))
         project.elements = [CanvasElement(content: .photo(PhotoContent(imageID: "img-used.jpg")),
                                           center: .zero, size: CGSize(width: 1, height: 1))]
-        store.save(project)
+        try store.save(project)
         store.removeUnusedImages(in: project)
         let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertTrue(files.contains("img-used.jpg"))

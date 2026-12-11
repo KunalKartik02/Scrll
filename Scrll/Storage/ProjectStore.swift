@@ -6,6 +6,10 @@ import UIKit
 @MainActor
 final class ProjectStore: ObservableObject {
     @Published private(set) var projects: [Project] = []
+    /// Project folders whose document couldn't be read. Kept visible so work isn't silently lost.
+    @Published private(set) var unreadable: [UnreadableProject] = []
+    /// The last failure to show the user (save, delete, duplicate); cleared once shown.
+    @Published var errorMessage: String?
 
     let rootURL: URL
     private let fileManager = FileManager.default
@@ -41,14 +45,38 @@ final class ProjectStore: ObservableObject {
     }
 
     func reload() {
-        let folders = (try? fileManager.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)) ?? []
+        let folders = (try? fileManager.contentsOfDirectory(
+            at: rootURL, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        )) ?? []
         let decoder = JSONDecoder()
-        projects = folders
-            .compactMap { folder -> Project? in
-                guard let data = try? Data(contentsOf: folder.appendingPathComponent("project.json")) else { return nil }
-                return try? decoder.decode(Project.self, from: data)
+        var loaded: [Project] = []
+        var failed: [UnreadableProject] = []
+        for folder in folders {
+            let document = folder.appendingPathComponent("project.json")
+            guard fileManager.fileExists(atPath: document.path) else { continue }
+            do {
+                let data = try Data(contentsOf: document)
+                loaded.append(try decoder.decode(Project.self, from: data))
+            } catch {
+                failed.append(UnreadableProject(folder: folder, reason: Self.describe(error)))
             }
-            .sorted { $0.updatedAt > $1.updatedAt }
+        }
+        projects = loaded.sorted { $0.updatedAt > $1.updatedAt }
+        unreadable = failed.sorted { $0.name < $1.name }
+    }
+
+    /// A short, readable reason for a failed decode.
+    nonisolated static func describe(_ error: Error) -> String {
+        switch error {
+        case DecodingError.dataCorrupted:
+            return "The project file is damaged."
+        case let DecodingError.keyNotFound(key, _):
+            return "The project file is missing “\(key.stringValue)”. It may be from a newer version of Panelo."
+        case DecodingError.typeMismatch, DecodingError.valueNotFound:
+            return "The project file has data this version of Panelo doesn't understand."
+        default:
+            return error.localizedDescription
+        }
     }
 
     func project(withID id: UUID) -> Project? {
@@ -61,21 +89,42 @@ final class ProjectStore: ObservableObject {
         if let layout {
             project.elements = layout.apply(to: project)
         }
-        save(project)
+        saveReportingErrors(project)
         return project
     }
 
-    func save(_ project: Project) {
+    /// Writes the project to disk and updates the list. The list is updated even if writing
+    /// fails, so the open editor keeps working; the error is thrown for the caller to show.
+    func save(_ project: Project) throws {
+        defer { updateList(with: project) }
         do {
             try fileManager.createDirectory(at: folder(for: project.id), withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             try encoder.encode(project).write(to: documentURL(for: project.id), options: .atomic)
         } catch {
-            #if DEBUG
-            print("ProjectStore: save failed – \(error)")
-            #endif
+            throw SaveError(title: project.title, underlying: error)
         }
+    }
+
+    struct SaveError: LocalizedError {
+        let title: String
+        let underlying: Error
+
+        var errorDescription: String? {
+            "“\(title)” couldn't be saved: \(underlying.localizedDescription)"
+        }
+    }
+
+    private func saveReportingErrors(_ project: Project) {
+        do {
+            try save(project)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func updateList(with project: Project) {
         if let index = projects.firstIndex(where: { $0.id == project.id }) {
             projects[index] = project
         } else {
@@ -89,12 +138,28 @@ final class ProjectStore: ObservableObject {
         guard !trimmed.isEmpty, var project = project(withID: id) else { return }
         project.title = trimmed
         project.updatedAt = Date()
-        save(project)
+        saveReportingErrors(project)
     }
 
     func delete(_ id: UUID) {
-        try? fileManager.removeItem(at: folder(for: id))
-        projects.removeAll { $0.id == id }
+        deleteFolder(folder(for: id))
+    }
+
+    /// Deletes a project folder, including one that couldn't be read.
+    func deleteFolder(_ folder: URL) {
+        do {
+            if fileManager.fileExists(atPath: folder.path) {
+                try fileManager.removeItem(at: folder)
+            }
+        } catch {
+            errorMessage = "The project couldn't be deleted: \(error.localizedDescription)"
+            return
+        }
+        // Project folders sit directly in the root, so the name identifies them (paths may differ
+        // only by symlinks such as /var → /private/var).
+        let name = folder.lastPathComponent
+        projects.removeAll { $0.id.uuidString == name }
+        unreadable.removeAll { $0.name == name }
     }
 
     @discardableResult
@@ -108,9 +173,18 @@ final class ProjectStore: ObservableObject {
         do {
             try fileManager.copyItem(at: folder(for: id), to: folder(for: copy.id))
         } catch {
-            try? fileManager.createDirectory(at: folder(for: copy.id), withIntermediateDirectories: true)
+            try? fileManager.removeItem(at: folder(for: copy.id))
+            errorMessage = "“\(original.title)” couldn't be duplicated: \(error.localizedDescription)"
+            return nil
         }
-        save(copy)
+        do {
+            try save(copy)
+        } catch {
+            try? fileManager.removeItem(at: folder(for: copy.id))
+            projects.removeAll { $0.id == copy.id }
+            errorMessage = error.localizedDescription
+            return nil
+        }
         return copy
     }
 
@@ -138,4 +212,13 @@ final class ProjectStore: ObservableObject {
         }
         return "Carousel \(number)"
     }
+}
+
+/// A project folder whose `project.json` couldn't be read.
+struct UnreadableProject: Identifiable, Hashable {
+    let folder: URL
+    let reason: String
+
+    var id: URL { folder }
+    var name: String { folder.lastPathComponent }
 }

@@ -26,8 +26,12 @@ enum SlideRenderer {
             height: project.format.pixelSize.height * widthMultiplier
         )
         let unit = slideSize.width
+        // Only what reaches into this slide is drawn: the rest would be clipped away anyway, and
+        // drawing it would decode every photo on the canvas for every slide.
+        var visible = project
+        visible.elements = elements(touching: index, of: project)
         let content = CanvasRenderView(
-            project: project,
+            project: visible,
             unit: unit,
             imageProvider: imageProvider,
             showsPlaceholders: false
@@ -41,6 +45,21 @@ enum SlideRenderer {
         renderer.isOpaque = true
         renderer.proposedSize = ProposedViewSize(slideSize)
         return renderer.uiImage
+    }
+
+    /// Elements whose drawn area, with a margin for borders and shadows, reaches into `slide`,
+    /// in drawing order.
+    nonisolated static func elements(touching slide: Int, of project: Project) -> [CanvasElement] {
+        let rect = project.slideRect(slide)
+        return project.elements.filter { element in
+            let bounds = element.rotatedBoundingSize
+            // A photo shadow reaches at most 0.09 × its shorter side past its frame.
+            let margin = 0.1 * min(element.size.width, element.size.height) + 0.01
+            return CGRect(x: element.center.x - bounds.width / 2, y: element.center.y - bounds.height / 2,
+                          width: bounds.width, height: bounds.height)
+                .insetBy(dx: -margin, dy: -margin)
+                .intersects(rect)
+        }
     }
 
     /// A small preview of the first slides for the project list.
