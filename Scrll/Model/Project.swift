@@ -111,6 +111,30 @@ struct PhotoContent: Codable, Hashable {
     var imageID: String?
     /// Corner radius as a fraction of the shorter side (0…0.5).
     var cornerFraction: Double = 0
+    /// Drop shadow strength (0 = none, 1 = strong). Lifts overlapping photos off the page.
+    var shadow: Double = 0
+    /// White print-style border as a fraction of the shorter side (0 = none).
+    var border: Double = 0
+
+    init(imageID: String? = nil, cornerFraction: Double = 0, shadow: Double = 0, border: Double = 0) {
+        self.imageID = imageID
+        self.cornerFraction = cornerFraction
+        self.shadow = shadow
+        self.border = border
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case imageID, cornerFraction, shadow, border
+    }
+
+    // Older saved projects have no shadow or border, so those keys are optional.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        imageID = try container.decodeIfPresent(String.self, forKey: .imageID)
+        cornerFraction = try container.decodeIfPresent(Double.self, forKey: .cornerFraction) ?? 0
+        shadow = try container.decodeIfPresent(Double.self, forKey: .shadow) ?? 0
+        border = try container.decodeIfPresent(Double.self, forKey: .border) ?? 0
+    }
 }
 
 struct TextContent: Codable, Hashable {
@@ -207,6 +231,25 @@ struct Project: Codable, Hashable, Identifiable {
 
     func index(of id: UUID) -> Int? {
         elements.firstIndex { $0.id == id }
+    }
+
+    /// Puts images into empty photo frames, left to right, keeping each frame's corners, border
+    /// and shadow. Used images are removed from `imageIDs`. Returns the last frame filled.
+    @discardableResult
+    mutating func fillEmptyPhotoFrames(with imageIDs: inout ArraySlice<String>) -> UUID? {
+        let emptyIndices = elements.indices
+            .filter { elements[$0].isPhotoPlaceholder }
+            .sorted { (elements[$0].center.x, elements[$0].center.y) < (elements[$1].center.x, elements[$1].center.y) }
+        var lastID: UUID?
+        for index in emptyIndices {
+            guard let next = imageIDs.popFirst() else { break }
+            if case var .photo(photo) = elements[index].content {
+                photo.imageID = next
+                elements[index].content = .photo(photo)
+                lastID = elements[index].id
+            }
+        }
+        return lastID
     }
 
     /// Image files referenced by elements (used to clean up unused files).

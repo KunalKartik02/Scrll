@@ -209,6 +209,93 @@ final class LayoutSectionTests: XCTestCase {
     }
 }
 
+final class OverlapLayoutTests: XCTestCase {
+    private let overlapping: [LayoutTemplate] = [.overlap, .scattered, .layered]
+
+    func testPhotosOverlapAndHaveDepth() {
+        for layout in overlapping {
+            for format in CanvasFormat.allCases {
+                for slides in 1...6 {
+                    let slots = layout.slots(slideCount: slides, heightRatio: format.heightRatio)
+                    let rects = slots.map(\.rect)
+                    let overlaps = rects.indices.contains { i in
+                        rects.indices.contains { j in i < j && rects[i].intersection(rects[j]).width > 0.05 }
+                    }
+                    XCTAssertTrue(overlaps, "\(layout) \(format) \(slides): photos should overlap")
+                    XCTAssertTrue(slots.contains { $0.shadow > 0 }, "\(layout): needs shadows for depth")
+                    for seam in 1..<max(slides, 1) {
+                        XCTAssertTrue(rects.contains { $0.minX < Double(seam) && $0.maxX > Double(seam) },
+                                      "\(layout) \(format) \(slides): nothing crosses seam \(seam)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testScatteredPhotosAreTiltedPrints() {
+        let slots = LayoutTemplate.scattered.slots(slideCount: 3, heightRatio: 1.25)
+        XCTAssertEqual(slots.count, 5, "One per slide and one per seam")
+        XCTAssertTrue(slots.allSatisfy { $0.rotation != 0 && $0.border > 0 })
+    }
+
+    func testFlatLayoutsHaveNoStyling() {
+        for layout in LayoutTemplate.allCases where !overlapping.contains(layout) {
+            XCTAssertTrue(layout.slots(slideCount: 3, heightRatio: 1).allSatisfy {
+                $0.rotation == 0 && $0.shadow == 0 && $0.border == 0
+            }, "\(layout)")
+        }
+    }
+
+    func testApplyingCarriesTiltAndStyleThenGridClearsIt() {
+        var project = Project(title: "T", format: .portrait, slideCount: 2)
+        project.elements = [CanvasElement(content: .photo(PhotoContent(imageID: "a", cornerFraction: 0.1)),
+                                          center: CGPoint(x: 0.5, y: 0.5), size: CGSize(width: 0.5, height: 0.5))]
+        project.elements = LayoutTemplate.scattered.apply(to: project)
+        let first = project.elements[0]
+        XCTAssertEqual(first.photoImageID, "a")
+        XCTAssertNotEqual(first.rotation, 0)
+        XCTAssertEqual(first.content, .photo(PhotoContent(imageID: "a", cornerFraction: 0.1, shadow: 0.9, border: 0.03)))
+
+        project.elements = LayoutTemplate.grid.apply(to: project)
+        let gridFirst = project.elements[0]
+        XCTAssertEqual(gridFirst.photoImageID, "a")
+        XCTAssertEqual(gridFirst.rotation, 0)
+        XCTAssertEqual(gridFirst.content, .photo(PhotoContent(imageID: "a", cornerFraction: 0.1)))
+    }
+
+    func testOldProjectsWithoutShadowOrBorderStillLoad() throws {
+        let json = #"{"imageID":"x.jpg","cornerFraction":0.2}"#
+        let photo = try JSONDecoder().decode(PhotoContent.self, from: Data(json.utf8))
+        XCTAssertEqual(photo, PhotoContent(imageID: "x.jpg", cornerFraction: 0.2))
+        let empty = try JSONDecoder().decode(PhotoContent.self, from: Data("{}".utf8))
+        XCTAssertEqual(empty, PhotoContent())
+    }
+
+    func testFillingEmptyFramesKeepsTheirLook() {
+        var project = Project(title: "T", format: .portrait, slideCount: 3)
+        project.elements = LayoutTemplate.scattered.apply(to: project)
+        var ids = ["a", "b"][...]
+        project.fillEmptyPhotoFrames(with: &ids)
+        XCTAssertTrue(ids.isEmpty)
+        let filled = project.elements.filter { $0.photoImageID != nil }
+        XCTAssertEqual(filled.count, 2)
+        for element in filled {
+            guard case let .photo(photo) = element.content else { return XCTFail() }
+            XCTAssertEqual(photo.border, 0.03)
+            XCTAssertEqual(photo.shadow, 0.9)
+            XCTAssertNotEqual(element.rotation, 0)
+        }
+        XCTAssertEqual(filled.map(\.photoImageID), ["a", "b"], "Filled left to right")
+        XCTAssertLessThan(filled[0].center.x, filled[1].center.x)
+    }
+
+    func testShadowAndBorderRoundTrip() throws {
+        let photo = PhotoContent(imageID: "y", cornerFraction: 0.1, shadow: 0.7, border: 0.04)
+        let decoded = try JSONDecoder().decode(PhotoContent.self, from: JSONEncoder().encode(photo))
+        XCTAssertEqual(decoded, photo)
+    }
+}
+
 final class ResizeMathTests: XCTestCase {
     func testDraggingCornerKeepsOppositeCornerFixed() {
         let result = ResizeMath.resize(center: CGPoint(x: 1, y: 1), size: CGSize(width: 0.4, height: 0.4), rotation: 0,
