@@ -178,23 +178,52 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
         }
 
         let affected = project.elements.filter(isAffectedPhoto)
-            .sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }
+            .sorted { Project.readsBefore($0.frame, $1.frame) }
         var filled = affected.filter { !$0.isPhotoPlaceholder }[...]
-        let untouched = project.elements.filter { !isAffectedPhoto($0) }
 
-        let photos = slots(in: range, heightRatio: project.heightRatio).map { slot -> CanvasElement in
+        // Slots are listed back to front; photos are handed out in reading order so the same
+        // layout applied twice keeps every photo where it was.
+        let newSlots = slots(in: range, heightRatio: project.heightRatio)
+        let readingOrder = newSlots.indices.sorted { Project.readsBefore(newSlots[$0].rect, newSlots[$1].rect) }
+        var sources = [CanvasElement?](repeating: nil, count: newSlots.count)
+        for slotIndex in readingOrder {
+            guard let source = filled.popFirst() else { break }
+            sources[slotIndex] = source
+        }
+        let photos = newSlots.enumerated().map { slotIndex, slot -> CanvasElement in
             var content = PhotoContent()
-            if let source = filled.popFirst(), case let .photo(photo) = source.content {
+            var opacity = 1.0
+            if let source = sources[slotIndex], case let .photo(photo) = source.content {
                 content = photo
+                opacity = source.opacity
             }
-            // The layout decides the look; the photo keeps its own corner rounding.
+            // The layout decides the look; the photo keeps its own corner rounding and opacity.
             content.shadow = slot.shadow
             content.border = slot.border
-            return CanvasElement(content: .photo(content), center: CGPoint(x: slot.rect.midX, y: slot.rect.midY),
-                                 size: slot.rect.size, rotation: slot.rotation)
+            var element = CanvasElement(content: .photo(content), center: CGPoint(x: slot.rect.midX, y: slot.rect.midY),
+                                        size: slot.rect.size, rotation: slot.rotation)
+            element.opacity = opacity
+            return element
         }
-        // New frames go behind everything else; photos that did not fit keep their place.
-        return photos + Array(filled) + untouched
+        let newPhotos = photos + Array(filled)
+
+        // The new photos take the place of the old ones in the stack, so shapes behind them stay
+        // behind and text in front stays in front. With no old photos, they go just above the
+        // backdrop shapes at the bottom.
+        var result: [CanvasElement] = []
+        var inserted = false
+        for element in project.elements {
+            if isAffectedPhoto(element) {
+                if !inserted { result += newPhotos; inserted = true }
+            } else {
+                result.append(element)
+            }
+        }
+        if !inserted {
+            let firstNonShape = result.firstIndex { if case .shape = $0.content { return false }; return true } ?? result.count
+            result.insert(contentsOf: newPhotos, at: firstNonShape)
+        }
+        return result
     }
 
     static func clamped(_ slides: Range<Int>?, slideCount: Int) -> Range<Int> {

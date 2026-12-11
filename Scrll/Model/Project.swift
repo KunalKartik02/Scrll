@@ -180,6 +180,13 @@ struct CanvasElement: Codable, Hashable, Identifiable {
         return nil
     }
 
+    /// Width and height of the area the element covers once rotated.
+    var rotatedBoundingSize: CGSize {
+        let cosR = abs(cos(rotation)), sinR = abs(sin(rotation))
+        return CGSize(width: size.width * cosR + size.height * sinR,
+                      height: size.width * sinR + size.height * cosR)
+    }
+
     var frame: CGRect {
         CGRect(
             x: center.x - size.width / 2,
@@ -229,17 +236,32 @@ struct Project: Codable, Hashable, Identifiable {
         min(max(Int(floor(x)), 0), slideCount - 1)
     }
 
+    /// Whether any of the element lies on the slides (removing slides can leave some beyond them).
+    func isOnCanvas(_ element: CanvasElement) -> Bool {
+        element.frame.minX < canvasSize.width && element.frame.maxX > 0
+    }
+
+    /// Reading order for photo frames: slide by slide, then top to bottom, then left to right.
+    /// Used both to fill frames and to refill a layout, so re-applying a layout is stable.
+    static func readsBefore(_ a: CGRect, _ b: CGRect) -> Bool {
+        let slideA = floor(a.midX), slideB = floor(b.midX)
+        if slideA != slideB { return slideA < slideB }
+        let rowA = (a.minY * 50).rounded(), rowB = (b.minY * 50).rounded()
+        if rowA != rowB { return rowA < rowB }
+        return a.minX < b.minX
+    }
+
     func index(of id: UUID) -> Int? {
         elements.firstIndex { $0.id == id }
     }
 
-    /// Puts images into empty photo frames, left to right, keeping each frame's corners, border
+    /// Puts images into empty photo frames on the slides, in reading order, keeping each frame's corners, border
     /// and shadow. Used images are removed from `imageIDs`. Returns the last frame filled.
     @discardableResult
     mutating func fillEmptyPhotoFrames(with imageIDs: inout ArraySlice<String>) -> UUID? {
         let emptyIndices = elements.indices
-            .filter { elements[$0].isPhotoPlaceholder }
-            .sorted { (elements[$0].center.x, elements[$0].center.y) < (elements[$1].center.x, elements[$1].center.y) }
+            .filter { elements[$0].isPhotoPlaceholder && isOnCanvas(elements[$0]) }
+            .sorted { Project.readsBefore(elements[$0].frame, elements[$1].frame) }
         var lastID: UUID?
         for index in emptyIndices {
             guard let next = imageIDs.popFirst() else { break }
