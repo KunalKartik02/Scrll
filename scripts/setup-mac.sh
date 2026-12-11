@@ -23,12 +23,10 @@ if [[ ! -d /Applications/Xcode.app ]]; then
   open "macappstore://apps.apple.com/app/id497799835" || true
   fail "Xcode isn't installed. Install it from the App Store (it opened), open it once, then run this script again."
 fi
-if [[ "$(xcode-select -p)" != /Applications/Xcode.app/* ]]; then
-  echo "Pointing command-line tools at Xcode (asks for your Mac password)…"
-  sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-fi
+# Use Xcode for this script without changing the system-wide setting (no sudo needed).
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 if ! xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1; then
-  echo "Finishing Xcode's first-launch setup (asks for your Mac password)…"
+  echo "Finishing Xcode's first-launch setup (license + components; asks for your Mac password)…"
   sudo xcodebuild -license accept
   sudo xcodebuild -runFirstLaunch
 fi
@@ -41,19 +39,25 @@ if ! xcrun simctl list runtimes | grep -q "iOS"; then
 fi
 
 step "3/6 Installing XcodeGen"
-if ! command -v xcodegen >/dev/null 2>&1; then
-  if ! command -v brew >/dev/null 2>&1; then
-    echo "Installing Homebrew (asks for your Mac password)…"
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-    if [[ -x /opt/homebrew/bin/brew ]]; then eval "$(/opt/homebrew/bin/brew shellenv)"; fi
-    if [[ -x /usr/local/bin/brew ]]; then eval "$(/usr/local/bin/brew shellenv)"; fi
+XCODEGEN_HOME="$HOME/.local/xcodegen-dl/xcodegen"
+if command -v xcodegen >/dev/null 2>&1; then
+  XCODEGEN="$(command -v xcodegen)"
+else
+  if [[ ! -x "$XCODEGEN_HOME/bin/xcodegen" ]]; then
+    echo "Downloading XcodeGen from GitHub (no Homebrew or password needed)…"
+    mkdir -p "$HOME/.local/xcodegen-dl"
+    curl -fsSL -o "$HOME/.local/xcodegen-dl/xcodegen.zip" \
+      https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip
+    unzip -qo "$HOME/.local/xcodegen-dl/xcodegen.zip" -d "$HOME/.local/xcodegen-dl"
   fi
-  brew install xcodegen
+  # Run it from its own folder so it finds its settings presets in ../share.
+  XCODEGEN="$XCODEGEN_HOME/bin/xcodegen"
 fi
-xcodegen --version
+"$XCODEGEN" --version
 
 step "4/6 Generating Scrll.xcodeproj"
-xcodegen generate
+"$XCODEGEN" generate
+mkdir -p "$ROOT/build"
 
 step "5/6 Picking an iPhone simulator"
 UDID="$(xcrun simctl list devices available -j | /usr/bin/python3 -c '
