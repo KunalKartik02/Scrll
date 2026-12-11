@@ -44,6 +44,21 @@ picker, so the app never reads your library.
 
 No Mac or paid developer account is needed. See [INSTALL.md](INSTALL.md).
 
+## Run it on a Mac (one command)
+
+```sh
+git clone -b claude/scrl-ios-redesign-g0vove https://github.com/KunalKartik02/Scrll.git
+cd Scrll && ./scripts/setup-mac.sh
+```
+
+The script:
+- checks Xcode and installs XcodeGen
+- generates the project
+- runs every unit and end-to-end UI test in an iPhone simulator
+- launches Panelo there
+
+Add `--skip-tests` to only launch the app.
+
 ## Requirements (to build it yourself)
 
 - Xcode 16 or later, iOS 17.0 or later (iPhone)
