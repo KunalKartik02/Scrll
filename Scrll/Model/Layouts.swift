@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Ready-made photo arrangements. Applying one replaces the photo frames on the canvas and
-/// re-uses any photos already placed, in order.
+/// Ready-made photo arrangements. Applying one replaces the photo frames on the chosen slides and
+/// moves the photos already there into the new frames, left to right. No photo is ever dropped.
 enum LayoutTemplate: String, CaseIterable, Identifiable {
     case fullBleed
     case framed
@@ -11,6 +11,9 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
     case grid
     case panorama
     case seamless
+    case seamlessTight
+    case bridge
+    case brick
     case filmstrip
 
     var id: String { rawValue }
@@ -24,6 +27,9 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
         case .grid: return "Grid"
         case .panorama: return "Panorama"
         case .seamless: return "Seamless"
+        case .seamlessTight: return "Seamless Tight"
+        case .bridge: return "Bridge"
+        case .brick: return "Brick"
         case .filmstrip: return "Filmstrip"
         }
     }
@@ -93,6 +99,16 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
                     result.append(CGRect(x: Double(seam) - width / 2, y: y, width: width, height: height))
                 }
             }
+        case .seamlessTight:
+            result = Self.seamlessTightFrames(count: count, h: h)
+        case .bridge:
+            // Full-height photos shifted by half a slide: every inner photo straddles a seam.
+            result = Self.halfOffsetRow(count: count, y: gap, height: h - 2 * gap, gap: gap)
+        case .brick:
+            // Two rows laid like bricks: the top row crosses the seams, the bottom row sits on each slide.
+            let rowHeight = (h - 3 * gap) / 2
+            result = Self.halfOffsetRow(count: count, y: gap, height: rowHeight, gap: gap)
+            eachSlide { x in [CGRect(x: x + gap, y: 2 * gap + rowHeight, width: 1 - 2 * gap, height: rowHeight)] }
         case .filmstrip:
             // Three squares per slide, shifted by half a square so they cross the seams.
             let side = min(0.28, h * 0.6)
@@ -108,24 +124,106 @@ enum LayoutTemplate: String, CaseIterable, Identifiable {
         return result
     }
 
-    /// Returns the elements after applying this layout: non-photo elements are kept,
-    /// photo frames are replaced and refilled with existing photos in order.
-    func apply(to project: Project) -> [CanvasElement] {
-        let existingPhotos = project.elements.compactMap(\.photoImageID)
-        let others = project.elements.filter {
-            if case .photo = $0.content { return false }
-            return true
+    /// Photo frames for a run of slides, positioned on the whole strip.
+    func frames(in slides: Range<Int>, heightRatio h: Double) -> [CGRect] {
+        frames(slideCount: slides.count, heightRatio: h).map { $0.offsetBy(dx: Double(slides.lowerBound), dy: 0) }
+    }
+
+    /// Returns the elements after applying this layout to `slides` (all slides when nil).
+    ///
+    /// Photos on those slides move into the new frames, ordered left to right. If there are more
+    /// photos than frames, the extra photos stay where they were so nothing is lost. Empty frames on
+    /// those slides are replaced; text, shapes and photos on other slides are untouched.
+    func apply(to project: Project, slides: Range<Int>? = nil) -> [CanvasElement] {
+        let range = Self.clamped(slides, slideCount: project.slideCount)
+        let isWholeStrip = range == 0..<project.slideCount
+
+        func isAffectedPhoto(_ element: CanvasElement) -> Bool {
+            guard case .photo = element.content else { return false }
+            if isWholeStrip { return true }
+            // A photo belongs to the section if any real part of it lies on those slides.
+            let frame = element.frame
+            return frame.maxX > Double(range.lowerBound) + 0.01 && frame.minX < Double(range.upperBound) - 0.01
         }
-        let frames = frames(slideCount: project.slideCount, heightRatio: project.heightRatio)
-        let photos = frames.enumerated().map { index, rect in
-            CanvasElement(
-                content: .photo(PhotoContent(imageID: index < existingPhotos.count ? existingPhotos[index] : nil)),
-                center: CGPoint(x: rect.midX, y: rect.midY),
-                size: rect.size
-            )
+
+        let affected = project.elements.filter(isAffectedPhoto)
+            .sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }
+        var filled = affected.filter { !$0.isPhotoPlaceholder }[...]
+        let untouched = project.elements.filter { !isAffectedPhoto($0) }
+
+        let photos = frames(in: range, heightRatio: project.heightRatio).map { rect -> CanvasElement in
+            var content = PhotoContent()
+            if let source = filled.popFirst(), case let .photo(photo) = source.content {
+                content = photo
+            }
+            return CanvasElement(content: .photo(content), center: CGPoint(x: rect.midX, y: rect.midY), size: rect.size)
         }
-        // Photos go behind text and shapes.
-        return photos + others
+        // New frames go behind everything else; photos that did not fit keep their place.
+        return photos + Array(filled) + untouched
+    }
+
+    static func clamped(_ slides: Range<Int>?, slideCount: Int) -> Range<Int> {
+        guard let slides else { return 0..<slideCount }
+        let lower = min(max(slides.lowerBound, 0), slideCount - 1)
+        let upper = min(max(slides.upperBound, lower + 1), slideCount)
+        return lower..<upper
+    }
+
+    /// One row of photos whose inner edges sit halfway across each slide, so each inner photo
+    /// straddles a seam. The first and last photos fill the outer half slides.
+    private static func halfOffsetRow(count: Int, y: Double, height: Double, gap: Double) -> [CGRect] {
+        var edges: [Double] = [0]
+        for seam in 0..<count { edges.append(Double(seam) + 0.5) }
+        edges.append(Double(count))
+        return zip(edges, edges.dropFirst()).map { left, right in
+            let minX = left == 0 ? gap : left + gap / 2
+            let maxX = right == Double(count) ? right - gap : right - gap / 2
+            return CGRect(x: minX, y: y, width: maxX - minX, height: height)
+        }
+    }
+
+    /// Seamless with the gaps filled: large photos straddle each seam, alternating top and bottom,
+    /// and smaller photos fill the band opposite each one. The outer half slides get a tall photo.
+    private static func seamlessTightFrames(count: Int, h: Double) -> [CGRect] {
+        let margin = 0.02
+        let bigHeight = h * 0.64
+        let smallHeight = h - bigHeight - 3 * margin
+        let bigWidth = 0.96
+        let halfWidth = 0.48 - margin
+
+        func bigTop(_ seam: Int) -> Bool { seam.isMultiple(of: 2) }
+        func bigY(_ seam: Int) -> Double { bigTop(seam) ? margin : h - margin - bigHeight }
+        func smallY(_ seam: Int) -> Double { bigTop(seam) ? 2 * margin + bigHeight : margin }
+
+        if count == 1 {
+            let width = (1 - 3 * margin) / 2
+            return [
+                CGRect(x: margin, y: margin, width: 1 - 2 * margin, height: bigHeight),
+                CGRect(x: margin, y: 2 * margin + bigHeight, width: width, height: smallHeight),
+                CGRect(x: 2 * margin + width, y: 2 * margin + bigHeight, width: width, height: smallHeight),
+            ]
+        }
+
+        var result: [CGRect] = []
+        for seam in 1..<count {
+            result.append(CGRect(x: Double(seam) - bigWidth / 2, y: bigY(seam), width: bigWidth, height: bigHeight))
+        }
+        for slide in 0..<count {
+            let x = Double(slide)
+            // Left half of the slide.
+            if slide == 0 {
+                result.append(CGRect(x: margin, y: margin, width: halfWidth, height: h - 2 * margin))
+            } else {
+                result.append(CGRect(x: x + margin, y: smallY(slide), width: halfWidth, height: smallHeight))
+            }
+            // Right half of the slide.
+            if slide == count - 1 {
+                result.append(CGRect(x: x + 0.52, y: margin, width: halfWidth, height: h - 2 * margin))
+            } else {
+                result.append(CGRect(x: x + 0.52, y: smallY(slide + 1), width: halfWidth, height: smallHeight))
+            }
+        }
+        return result
     }
 }
 

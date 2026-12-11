@@ -272,6 +272,7 @@ struct EditorCanvas: View {
                     SlideGuides(project: model.project, unit: unit, guideX: model.guideX, guideY: model.guideY)
                         .allowsHitTesting(false)
                     interactionLayer(unit: unit)
+                    resizeHandles(unit: unit)
                 }
                 .frame(width: model.project.canvasSize.width * unit,
                        height: model.project.canvasSize.height * unit)
@@ -355,6 +356,34 @@ struct EditorCanvas: View {
         }
     }
 
+    /// Corner handles for the selected item. Dragging one with a single finger resizes it while
+    /// the opposite corner stays put. They sit above every element so they always get the touch.
+    @ViewBuilder
+    private func resizeHandles(unit: CGFloat) -> some View {
+        if let element = model.selectedElement {
+            ForEach(ResizeCorner.allCases, id: \.self) { corner in
+                let half = CGSize(width: element.size.width * unit / 2, height: element.size.height * unit / 2)
+                let local = CGPoint(x: corner.signX * half.width, y: corner.signY * half.height)
+                let cosR = CGFloat(cos(element.rotation)), sinR = CGFloat(sin(element.rotation))
+                ResizeHandle()
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .named("canvas"))
+                            .onChanged { value in
+                                model.resizeChanged(id: element.id, corner: corner,
+                                                    translation: value.translation, unit: unit)
+                            }
+                            .onEnded { _ in model.resizeEnded() }
+                    )
+                    .accessibilityIdentifier("resizeHandle-\(String(describing: corner))")
+                    .accessibilityLabel("Resize")
+                    .position(
+                        x: element.center.x * unit + local.x * cosR - local.y * sinR,
+                        y: element.center.y * unit + local.x * sinR + local.y * cosR
+                    )
+            }
+        }
+    }
+
     private func accessibilityLabel(for element: CanvasElement) -> String {
         switch element.content {
         case let .photo(photo): return photo.imageID == nil ? "Empty photo frame" : "Photo"
@@ -375,19 +404,19 @@ struct SelectionFrame: View {
     var body: some View {
         Rectangle()
             .strokeBorder(Color.accentColor, lineWidth: 2)
-            .overlay(alignment: .topLeading) { handle }
-            .overlay(alignment: .topTrailing) { handle }
-            .overlay(alignment: .bottomLeading) { handle }
-            .overlay(alignment: .bottomTrailing) { handle }
     }
+}
 
-    private var handle: some View {
+/// A corner dot with a finger-sized touch area around it.
+struct ResizeHandle: View {
+    var body: some View {
         Circle()
             .fill(Color.white)
-            .overlay(Circle().stroke(Color.accentColor, lineWidth: 2))
-            .frame(width: 12, height: 12)
-            .offset(x: 0, y: 0)
-            .padding(-6)
+            .overlay(Circle().stroke(Color.accentColor, lineWidth: 2.5))
+            .frame(width: 18, height: 18)
+            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
     }
 }
 

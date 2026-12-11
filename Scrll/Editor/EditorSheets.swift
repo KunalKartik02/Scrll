@@ -56,25 +56,47 @@ struct LayoutPickerSheet: View {
     @ObservedObject var model: EditorModel
     @Environment(\.dismiss) private var dismiss
 
+    /// Whether the layout goes on every slide or on a run of slides.
+    @State private var wholeCarousel = true
+    /// First and last slide of the run, 1-based as shown to the user.
+    @State private var firstSlide = 1
+    @State private var lastSlide = 1
+
     private let columns = [GridItem(.adaptive(minimum: 150), spacing: 16)]
+
+    private var slideCount: Int { model.project.slideCount }
+
+    private var targetSlides: Range<Int> {
+        guard !wholeCarousel else { return 0..<slideCount }
+        let first = min(firstSlide, lastSlide)
+        let last = max(firstSlide, lastSlide)
+        return LayoutTemplate.clamped((first - 1)..<last, slideCount: slideCount)
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text("Photos already on the canvas move into the new layout. Text and shapes stay where they are.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal)
+                VStack(alignment: .leading, spacing: 12) {
+                    if slideCount > 1 {
+                        rangePicker
+                    }
+                    Text(wholeCarousel || slideCount == 1
+                         ? "Photos already on the canvas move into the new layout. Text and shapes stay where they are."
+                         : "Only slides \(targetSlides.lowerBound + 1)–\(targetSlides.upperBound) change. Their photos move into the new layout; other slides stay as they are.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
                 LazyVGrid(columns: columns, spacing: 18) {
                     ForEach(LayoutTemplate.allCases) { layout in
                         Button {
-                            model.apply(layout)
+                            model.apply(layout, slides: targetSlides)
                             dismiss()
                         } label: {
                             VStack(spacing: 6) {
                                 LayoutPreview(
                                     layout: layout,
-                                    slideCount: model.project.slideCount,
+                                    slideCount: targetSlides.count,
                                     heightRatio: model.project.heightRatio
                                 )
                                 .frame(height: 70)
@@ -96,7 +118,42 @@ struct LayoutPickerSheet: View {
                     Button("Close") { dismiss() }
                 }
             }
+            .onAppear {
+                // Default the run to the three slides around the one in view.
+                let visible = min(model.visibleSlide, slideCount - 1)
+                firstSlide = visible + 1
+                lastSlide = min(visible + 3, slideCount)
+            }
         }
+    }
+
+    private var rangePicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Apply to", selection: $wholeCarousel) {
+                Text("All slides").tag(true)
+                Text("Some slides").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("layoutScope")
+
+            if !wholeCarousel {
+                Stepper(value: $firstSlide, in: 1...slideCount) {
+                    Text("From slide \(firstSlide)")
+                }
+                .accessibilityIdentifier("layoutFromSlide")
+                .onChange(of: firstSlide) { _, value in
+                    if lastSlide < value { lastSlide = value }
+                }
+                Stepper(value: $lastSlide, in: 1...slideCount) {
+                    Text("To slide \(lastSlide)")
+                }
+                .accessibilityIdentifier("layoutToSlide")
+                .onChange(of: lastSlide) { _, value in
+                    if firstSlide > value { firstSlide = value }
+                }
+            }
+        }
+        .padding(.top, 8)
     }
 }
 

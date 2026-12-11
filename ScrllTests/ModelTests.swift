@@ -92,9 +92,9 @@ final class LayoutTests: XCTestCase {
         let text = CanvasElement(content: .text(TextContent(text: "Hi")), center: CGPoint(x: 0.5, y: 0.5),
                                  size: CGSize(width: 0.5, height: 0.2))
         project.elements = [
-            CanvasElement(content: .photo(PhotoContent(imageID: "a")), center: .zero, size: CGSize(width: 1, height: 1)),
+            CanvasElement(content: .photo(PhotoContent(imageID: "a")), center: CGPoint(x: 0.5, y: 0.6), size: CGSize(width: 1, height: 1)),
             text,
-            CanvasElement(content: .photo(PhotoContent(imageID: "b")), center: .zero, size: CGSize(width: 1, height: 1)),
+            CanvasElement(content: .photo(PhotoContent(imageID: "b")), center: CGPoint(x: 1.5, y: 0.6), size: CGSize(width: 1, height: 1)),
         ]
         let result = LayoutTemplate.grid.apply(to: project)
         XCTAssertEqual(result.count, 9) // 8 frames + the text
@@ -102,6 +102,150 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(result[0].photoImageID, "a")
         XCTAssertEqual(result[1].photoImageID, "b")
         XCTAssertEqual(result.last, text, "Text stays on top and unchanged")
+    }
+}
+
+final class LayoutSectionTests: XCTestCase {
+    private func photo(_ id: String?, x: Double, width: Double = 0.5) -> CanvasElement {
+        CanvasElement(content: .photo(PhotoContent(imageID: id)), center: CGPoint(x: x, y: 0.6),
+                      size: CGSize(width: width, height: 0.5))
+    }
+
+    private func noOverlaps(_ frames: [CGRect], file: StaticString = #filePath, line: UInt = #line) {
+        for (i, a) in frames.enumerated() {
+            for b in frames[(i + 1)...] {
+                XCTAssertFalse(a.insetBy(dx: 0.001, dy: 0.001).intersects(b), "\(a) overlaps \(b)", file: file, line: line)
+            }
+        }
+    }
+
+    func testTightLayoutsCrossSeamsWithoutOverlapping() {
+        for layout in [LayoutTemplate.seamlessTight, .bridge, .brick] {
+            for format in CanvasFormat.allCases {
+                for slides in 1...6 {
+                    let frames = layout.frames(slideCount: slides, heightRatio: format.heightRatio)
+                    noOverlaps(frames)
+                    for seam in 1..<max(slides, 1) {
+                        XCTAssertTrue(frames.contains { $0.minX < Double(seam) && $0.maxX > Double(seam) },
+                                      "\(layout) \(format) \(slides): nothing crosses seam \(seam)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testTightLayoutsUseMoreOfTheCanvasThanSeamless() {
+        func coverage(_ layout: LayoutTemplate) -> Double {
+            layout.frames(slideCount: 4, heightRatio: 1.25).reduce(0) { $0 + $1.width * $1.height } / (4 * 1.25)
+        }
+        let seamless = coverage(.seamless)
+        for layout in [LayoutTemplate.seamlessTight, .bridge, .brick] {
+            XCTAssertGreaterThan(coverage(layout), seamless + 0.2, "\(layout)")
+        }
+    }
+
+    func testChangingLayoutNeverDropsPhotos() {
+        var project = Project(title: "T", format: .portrait, slideCount: 3)
+        project.elements = [photo("a", x: 0.5), photo("b", x: 1.5), photo("c", x: 2.5), photo(nil, x: 1)]
+        for layout in LayoutTemplate.allCases {
+            let result = layout.apply(to: project)
+            XCTAssertEqual(Set(result.compactMap(\.photoImageID)), ["a", "b", "c"], "\(layout)")
+        }
+        // Panorama has one frame: the first photo fills it, the others stay where they were.
+        let panorama = LayoutTemplate.panorama.apply(to: project)
+        XCTAssertEqual(panorama.compactMap(\.photoImageID), ["a", "b", "c"])
+        XCTAssertEqual(panorama[0].frame, CGRect(x: 0, y: 0, width: 3, height: 1.25))
+        XCTAssertEqual(panorama[2].center, CGPoint(x: 2.5, y: 0.6))
+    }
+
+    func testPhotosRefillLeftToRight() {
+        var project = Project(title: "T", format: .square, slideCount: 3)
+        project.elements = [photo("right", x: 2.5), photo("left", x: 0.5), photo("middle", x: 1.5)]
+        let result = LayoutTemplate.fullBleed.apply(to: project)
+        XCTAssertEqual(result.map(\.photoImageID), ["left", "middle", "right"])
+        XCTAssertEqual(result.map(\.center.x), [0.5, 1.5, 2.5])
+    }
+
+    func testCornerRoundingIsKeptWhenPhotosMove() {
+        var project = Project(title: "T", format: .square, slideCount: 1)
+        project.elements = [CanvasElement(content: .photo(PhotoContent(imageID: "a", cornerFraction: 0.2)),
+                                          center: CGPoint(x: 0.5, y: 0.5), size: CGSize(width: 0.5, height: 0.5))]
+        let result = LayoutTemplate.framed.apply(to: project)
+        XCTAssertEqual(result.first?.content, .photo(PhotoContent(imageID: "a", cornerFraction: 0.2)))
+    }
+
+    func testStackingLayoutsOnRunsOfSlides() {
+        // Seamless on 1–3, grid on 4–6, seamless on 7–9.
+        var project = Project(title: "T", format: .portrait, slideCount: 9)
+        project.elements = LayoutTemplate.seamless.apply(to: project)
+        let text = CanvasElement(content: .text(TextContent(text: "Hi")), center: CGPoint(x: 4.5, y: 0.3),
+                                 size: CGSize(width: 0.5, height: 0.2))
+        project.elements.append(text)
+        project.elements = LayoutTemplate.grid.apply(to: project, slides: 3..<6)
+
+        let photos = project.elements.filter { if case .photo = $0.content { return true } else { return false } }
+        let inGrid = photos.filter { $0.frame.minX >= 3 && $0.frame.maxX <= 6 }
+        XCTAssertEqual(inGrid.count, 12, "4 grid cells on each of slides 4–6")
+        // Seamless photos remain on seams 1|2, 2|3, 7|8 and 8|9; the ones touching slides 4–6 were replaced.
+        let seamless = photos.filter { !($0.frame.minX >= 3 && $0.frame.maxX <= 6) }
+        XCTAssertEqual(seamless.map { $0.center.x }.sorted(), [1, 2, 7, 8])
+        XCTAssertTrue(project.elements.contains(text), "Text is untouched")
+    }
+
+    func testSectionKeepsItsPhotos() {
+        var project = Project(title: "T", format: .square, slideCount: 4)
+        project.elements = [photo("a", x: 0.5), photo("b", x: 2.5), photo("c", x: 3.5)]
+        let result = LayoutTemplate.sideBySide.apply(to: project, slides: 2..<4)
+        XCTAssertEqual(Set(result.compactMap(\.photoImageID)), ["a", "b", "c"])
+        XCTAssertEqual(result.first { $0.photoImageID == "a" }?.center, CGPoint(x: 0.5, y: 0.6), "Slide 1 untouched")
+        let b = try? XCTUnwrap(result.first { $0.photoImageID == "b" })
+        XCTAssertEqual(b?.frame.minX ?? 0, 2.02, accuracy: 0.0001, "b moved into the first new frame")
+    }
+
+    func testRangeIsClamped() {
+        XCTAssertEqual(LayoutTemplate.clamped(nil, slideCount: 3), 0..<3)
+        XCTAssertEqual(LayoutTemplate.clamped(2..<9, slideCount: 3), 2..<3)
+        XCTAssertEqual(LayoutTemplate.clamped(5..<9, slideCount: 3), 2..<3)
+    }
+}
+
+final class ResizeMathTests: XCTestCase {
+    func testDraggingCornerKeepsOppositeCornerFixed() {
+        let result = ResizeMath.resize(center: CGPoint(x: 1, y: 1), size: CGSize(width: 0.4, height: 0.4), rotation: 0,
+                                       corner: .bottomTrailing, translation: CGSize(width: 0.2, height: 0.1), keepAspect: false)
+        XCTAssertEqual(result.size.width, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(result.size.height, 0.5, accuracy: 0.0001)
+        // Top-left corner stays at (0.8, 0.8).
+        XCTAssertEqual(result.center.x - result.size.width / 2, 0.8, accuracy: 0.0001)
+        XCTAssertEqual(result.center.y - result.size.height / 2, 0.8, accuracy: 0.0001)
+    }
+
+    func testTopLeadingShrinks() {
+        let result = ResizeMath.resize(center: CGPoint(x: 1, y: 1), size: CGSize(width: 0.4, height: 0.4), rotation: 0,
+                                       corner: .topLeading, translation: CGSize(width: 0.1, height: 0.1), keepAspect: false)
+        XCTAssertEqual(result.size.width, 0.3, accuracy: 0.0001)
+        XCTAssertEqual(result.center.x + result.size.width / 2, 1.2, accuracy: 0.0001, "Right edge fixed")
+    }
+
+    func testSizeNeverCollapses() {
+        let result = ResizeMath.resize(center: .zero, size: CGSize(width: 0.4, height: 0.4), rotation: 0,
+                                       corner: .bottomTrailing, translation: CGSize(width: -5, height: -5), keepAspect: false)
+        XCTAssertEqual(result.size.width, ResizeMath.minimumSide)
+        XCTAssertEqual(result.size.height, ResizeMath.minimumSide)
+    }
+
+    func testKeepAspectScalesEvenly() {
+        let result = ResizeMath.resize(center: .zero, size: CGSize(width: 0.8, height: 0.2), rotation: 0,
+                                       corner: .bottomTrailing, translation: CGSize(width: 0.8, height: 0), keepAspect: true)
+        XCTAssertEqual(result.size.width / result.size.height, 4, accuracy: 0.0001)
+    }
+
+    func testRotatedElementResizesAlongItsOwnAxes() {
+        // Rotated 90°: dragging the bottom-trailing corner straight down lengthens the element's width.
+        let result = ResizeMath.resize(center: .zero, size: CGSize(width: 0.4, height: 0.2), rotation: .pi / 2,
+                                       corner: .bottomTrailing, translation: CGSize(width: 0, height: 0.2), keepAspect: false)
+        XCTAssertEqual(result.size.width, 0.6, accuracy: 0.0001)
+        XCTAssertEqual(result.size.height, 0.2, accuracy: 0.0001)
     }
 }
 

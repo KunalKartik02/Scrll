@@ -22,6 +22,7 @@ final class EditorModel: ObservableObject {
     // Gesture bookkeeping
     private var dragStartCenter: CGPoint?
     private var transformStart: (size: CGSize, rotation: Double, fontSize: Double?)?
+    private var resizeStart: (center: CGPoint, size: CGSize, fontSize: Double?)?
     private var isEditingContinuously = false
 
     init(project: Project, store: ProjectStore, images: ImageStore = .shared) {
@@ -303,9 +304,11 @@ final class EditorModel: ObservableObject {
 
     // MARK: - Canvas-wide changes
 
-    func apply(_ layout: LayoutTemplate) {
+    /// Applies a layout to some slides (all when nil), so different runs of slides can use
+    /// different layouts, e.g. seamless on 1–3, grid on 4–6.
+    func apply(_ layout: LayoutTemplate, slides: Range<Int>? = nil) {
         mutate { project in
-            project.elements = layout.apply(to: project)
+            project.elements = layout.apply(to: project, slides: slides)
         }
         selectedID = nil
     }
@@ -403,6 +406,39 @@ final class EditorModel: ObservableObject {
 
     func transformEnded() {
         transformStart = nil
+        endContinuousChange()
+    }
+
+    /// One-finger resize from a corner handle. The opposite corner stays put. Photos and shapes
+    /// resize freely; text scales evenly so its font grows with the box.
+    func resizeChanged(id: UUID, corner: ResizeCorner, translation: CGSize, unit: CGFloat) {
+        guard let index = project.index(of: id) else { return }
+        if resizeStart == nil {
+            let element = project.elements[index]
+            var fontSize: Double?
+            if case let .text(text) = element.content { fontSize = text.fontSize }
+            resizeStart = (element.center, element.size, fontSize)
+            beginContinuousChange()
+        }
+        guard let start = resizeStart else { return }
+        let rotation = project.elements[index].rotation
+        let result = ResizeMath.resize(
+            center: start.center, size: start.size, rotation: rotation, corner: corner,
+            translation: CGSize(width: translation.width / unit, height: translation.height / unit),
+            keepAspect: start.fontSize != nil
+        )
+        continuousChange { project in
+            project.elements[index].center = result.center
+            project.elements[index].size = result.size
+            if let fontSize = start.fontSize, case var .text(text) = project.elements[index].content {
+                text.fontSize = max(fontSize * Double(result.size.width / start.size.width), 0.01)
+                project.elements[index].content = .text(text)
+            }
+        }
+    }
+
+    func resizeEnded() {
+        resizeStart = nil
         endContinuousChange()
     }
 }
